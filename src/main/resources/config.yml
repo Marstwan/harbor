@@ -69,6 +69,6 @@ messages:
     forcing-skip: "Forcing night skip in your world."
 
 # Spooky internal controls
-version: 1.8.0
+version: 1.8.1
 interval: 1
 debug: false
