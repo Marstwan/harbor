@@ -17,3 +17,4 @@ messages:
     only-players: "Aquesta comanda només pot ser utilitzada per un jugador."
     already-skipping: "El temps d'aquest món ja s'està accelerant."
     forcing-skip: "Forçant el salt de la nit al teu món."
+    cannot-skip-world: "No es pot saltar la nit en aquest món."

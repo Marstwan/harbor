@@ -17,3 +17,4 @@ messages:
     only-players: "Este comando solo puede ser usado por un jugador."
     already-skipping: "El tiempo de este mundo ya se está acelerando."
     forcing-skip: "Forzando el salto de la noche en tu mundo."
+    cannot-skip-world: "No se puede saltar la noche en este mundo."

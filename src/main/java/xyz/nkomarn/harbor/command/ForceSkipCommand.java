@@ -30,6 +30,11 @@ public class ForceSkipCommand implements CommandExecutor {
         World world = player.getWorld();
         Checker checker = harbor.getChecker();
 
+        if (!checker.canSkipWorld(world)) {
+            sender.sendMessage(config.getPrefix() + Config.colorize(config.getString("messages.miscellaneous.cannot-skip-world")));
+            return true;
+        }
+
         if (checker.isSkipping(world)) {
             sender.sendMessage(config.getPrefix() + Config.colorize(config.getString("messages.miscellaneous.already-skipping")));
         } else {

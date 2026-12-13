@@ -2,15 +2,17 @@ package xyz.nkomarn.harbor.task;
 
 import org.bukkit.Bukkit;
 import org.bukkit.GameRule;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.Statistic;
 import org.bukkit.World;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
-import org.bukkit.event.world.TimeSkipEvent;
 import org.bukkit.metadata.MetadataValue;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import xyz.nkomarn.harbor.Harbor;
 import xyz.nkomarn.harbor.api.ExclusionProvider;
 import xyz.nkomarn.harbor.provider.GameModeExclusionProvider;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.logging.Level;
 
 import static java.util.stream.Collectors.toList;
 
@@ -33,6 +36,8 @@ public class Checker extends BukkitRunnable {
     private final Set<UUID> forcedWorlds;
     private final Set<UUID> wakingWorlds;
     private final Map<UUID, Integer> savedSleepingPercentages;
+    @Nullable
+    private final GameRule<Integer> playersSleepingPercentageRule;
 
     public Checker(@NotNull Harbor harbor) {
         this.harbor = harbor;
@@ -41,6 +46,7 @@ public class Checker extends BukkitRunnable {
         this.wakingWorlds = new HashSet<>();
         this.savedSleepingPercentages = new HashMap<>();
         this.providers = new HashSet<>();
+        this.playersSleepingPercentageRule = resolvePlayersSleepingPercentageRule();
 
         // GameModeExclusionProvider checks each case on its own
         providers.add(new GameModeExclusionProvider(harbor));
@@ -60,6 +66,24 @@ public class Checker extends BukkitRunnable {
         runTaskTimer(harbor, 1L, interval * 20L);
     }
 
+    @SuppressWarnings("unchecked")
+    @Nullable
+    private GameRule<Integer> resolvePlayersSleepingPercentageRule() {
+        try {
+            GameRule<?> rule = Registry.GAME_RULE.get(NamespacedKey.minecraft("players_sleeping_percentage"));
+            if (rule != null) {
+                return (GameRule<Integer>) rule;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            return GameRule.PLAYERS_SLEEPING_PERCENTAGE;
+        } catch (Throwable e) {
+            harbor.getLogger().log(Level.WARNING, "Could not resolve players_sleeping_percentage gamerule", e);
+            return null;
+        }
+    }
+
     /**
      * Synchronizes PLAYERS_SLEEPING_PERCENTAGE on all loaded worlds so vanilla Minecraft
      * does not abruptly interrupt Harbor's smooth night-skip animation after 100 ticks in bed.
@@ -74,16 +98,20 @@ public class Checker extends BukkitRunnable {
     }
 
     public void syncWorldGameRule(@NotNull World world) {
-        if (world.getEnvironment() != World.Environment.NORMAL) {
+        if (playersSleepingPercentageRule == null || !canSkipWorld(world)) {
             return;
         }
         UUID uid = world.getUID();
         boolean managedByHarbor = harbor.getConfiguration().getBoolean("night-skip.enabled") && !isBlacklisted(world);
         if (managedByHarbor) {
-            Integer current = world.getGameRuleValue(GameRule.PLAYERS_SLEEPING_PERCENTAGE);
-            if (current != null && current <= 100) {
-                savedSleepingPercentages.putIfAbsent(uid, current);
-                world.setGameRule(GameRule.PLAYERS_SLEEPING_PERCENTAGE, 101);
+            try {
+                Integer current = world.getGameRuleValue(playersSleepingPercentageRule);
+                if (current != null && current <= 100) {
+                    savedSleepingPercentages.putIfAbsent(uid, current);
+                    world.setGameRule(playersSleepingPercentageRule, 101);
+                }
+            } catch (RuntimeException e) {
+                harbor.getLogger().log(Level.WARNING, "Could not update players_sleeping_percentage gamerule in world " + world.getName(), e);
             }
         } else {
             restoreWorldGameRule(world);
@@ -98,11 +126,18 @@ public class Checker extends BukkitRunnable {
     }
 
     private void restoreWorldGameRule(@NotNull World world) {
+        if (playersSleepingPercentageRule == null) {
+            return;
+        }
         Integer previous = savedSleepingPercentages.remove(world.getUID());
         if (previous != null) {
-            Integer current = world.getGameRuleValue(GameRule.PLAYERS_SLEEPING_PERCENTAGE);
-            if (current != null && current == 101) {
-                world.setGameRule(GameRule.PLAYERS_SLEEPING_PERCENTAGE, previous);
+            try {
+                Integer current = world.getGameRuleValue(playersSleepingPercentageRule);
+                if (current != null && current == 101) {
+                    world.setGameRule(playersSleepingPercentageRule, previous);
+                }
+            } catch (RuntimeException e) {
+                harbor.getLogger().log(Level.WARNING, "Could not restore players_sleeping_percentage gamerule in world " + world.getName(), e);
             }
         }
     }
@@ -128,13 +163,24 @@ public class Checker extends BukkitRunnable {
     }
 
     /**
+     * Checks whether a world supports day/night progression (excludes clockless dimensions like Nether and End).
+     *
+     * @param world The world to check.
+     * @return Whether night skipping is supported in the provided world.
+     */
+    public boolean canSkipWorld(@NotNull World world) {
+        World.Environment env = world.getEnvironment();
+        return env != World.Environment.NETHER && env != World.Environment.THE_END;
+    }
+
+    /**
      * Checks if a given world is applicable for night/storm skipping.
      *
      * @param world The world to check.
      * @return Whether Harbor should run the night skipping check below.
      */
     private boolean validateWorld(@NotNull World world) {
-        if (skippingWorlds.contains(world.getUID()) || isBlacklisted(world)) {
+        if (!canSkipWorld(world) || skippingWorlds.contains(world.getUID()) || isBlacklisted(world)) {
             return false;
         }
         if (!isSleepPossible(world)) {
@@ -209,19 +255,17 @@ public class Checker extends BukkitRunnable {
             if (config.getBoolean("night-skip.instant-skip")) {
                 skippingWorlds.add(world.getUID());
                 Bukkit.getScheduler().runTask(harbor, () -> {
-                    int dayTime = Math.max(150, config.getInteger("night-skip.daytime-ticks"));
-                    long skipAmountTicks = (dayTime - world.getTime() + 24000) % 24000;
-                    TimeSkipEvent event = new TimeSkipEvent(world, TimeSkipEvent.SkipReason.NIGHT_SKIP, skipAmountTicks);
-                    Bukkit.getPluginManager().callEvent(event);
-                    if (!event.isCancelled()) {
-                        world.setTime(world.getTime() + event.getSkipAmount());
+                    try {
+                        int dayTime = Math.max(0, Math.min(23999, config.getInteger("night-skip.daytime-ticks")));
+                        world.setTime(dayTime);
                         if (config.getBoolean("night-skip.reset-phantom-statistic")) {
                             world.getPlayers().forEach(player -> player.setStatistic(Statistic.TIME_SINCE_REST, 0));
                         }
                         clearWeather(world);
                         finishSkip(world);
-                    } else {
-                        skippingWorlds.remove(world.getUID());
+                    } catch (RuntimeException e) {
+                        harbor.getLogger().log(Level.WARNING, "Failed to skip night in world " + world.getName(), e);
+                        abortSkip(world);
                     }
                 });
                 return;
@@ -388,6 +432,9 @@ public class Checker extends BukkitRunnable {
      * @param world The world in which to force night skipping.
      */
     public void forceSkip(@NotNull World world) {
+        if (!canSkipWorld(world)) {
+            return;
+        }
         if (!isNight(world) && world.hasStorm()) {
             skippingWorlds.add(world.getUID());
             clearWeather(world);
@@ -397,6 +444,36 @@ public class Checker extends BukkitRunnable {
         skippingWorlds.add(world.getUID());
         forcedWorlds.add(world.getUID());
         new AccelerateNightTask(harbor, this, world);
+    }
+
+    /**
+     * Aborts an in-progress skip cleanly without showing completion/cancellation banners (used on unload or errors).
+     *
+     * @param world The world whose skip should be aborted.
+     */
+    public void abortSkip(@NotNull World world) {
+        UUID uid = world.getUID();
+        skippingWorlds.remove(uid);
+        forcedWorlds.remove(uid);
+        wakingWorlds.remove(uid);
+
+        Messages messages = harbor.getMessages();
+        if (messages != null) {
+            messages.forceClearBar(world);
+        }
+    }
+
+    /**
+     * Restores gamerule state and clears skip tracking when a world is unloaded.
+     *
+     * @param world The world being unloaded.
+     */
+    public void handleWorldUnload(@NotNull World world) {
+        restoreWorldGameRule(world);
+        UUID uid = world.getUID();
+        skippingWorlds.remove(uid);
+        forcedWorlds.remove(uid);
+        wakingWorlds.remove(uid);
     }
 
     /**

@@ -17,3 +17,4 @@ messages:
     only-players: "This command can only be used by a player."
     already-skipping: "This world's time is already being accelerated."
     forcing-skip: "Forcing night skip in your world."
+    cannot-skip-world: "Night cannot be skipped in this world."

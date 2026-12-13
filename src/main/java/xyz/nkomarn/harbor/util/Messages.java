@@ -12,6 +12,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.world.WorldLoadEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -200,6 +201,14 @@ public class Messages implements Listener {
         if (!harbor.getChecker().isBlacklisted(world)) {
             registerBar(world);
         }
+    }
+
+    @EventHandler
+    public void onWorldUnload(@NotNull WorldUnloadEvent event) {
+        World world = event.getWorld();
+        forceClearBar(world);
+        bossBars.remove(world.getUID());
+        harbor.getChecker().handleWorldUnload(world);
     }
 
     @EventHandler
